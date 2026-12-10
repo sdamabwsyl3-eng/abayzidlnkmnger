@@ -10,11 +10,11 @@ import 'router_os_service.dart';
 ///   شيء موجود. لا يحذف شيئاً أبداً.
 enum ProvisionMode { fresh, adopt }
 
-enum StepState { pending, running, done, skipped, failed }
+enum ProvisionState { pending, running, done, skipped, failed }
 
 class ProvisionStep {
   final String title;
-  StepState state = StepState.pending;
+  ProvisionState state = ProvisionState.pending;
   String? detail;
   ProvisionStep(this.title);
 }
@@ -74,7 +74,7 @@ class RouterProvisioner {
     ];
   }
 
-  bool get succeeded => steps.every((s) => s.state == StepState.done || s.state == StepState.skipped);
+  bool get succeeded => steps.every((s) => s.state == ProvisionState.done || s.state == ProvisionState.skipped);
 
   /// ينفّذ الخطوات بالترتيب ويتوقف عند أول فشل. يرجع true لو نجح كله.
   Future<bool> run() async {
@@ -93,15 +93,15 @@ class RouterProvisioner {
 
     for (var i = 0; i < steps.length; i++) {
       final step = steps[i];
-      if (step.state == StepState.done || step.state == StepState.skipped) continue;
-      step.state = StepState.running;
+      if (step.state == ProvisionState.done || step.state == ProvisionState.skipped) continue;
+      step.state = ProvisionState.running;
       step.detail = null;
       onChanged();
       try {
         await actions[i](step);
-        if (step.state == StepState.running) step.state = StepState.done;
+        if (step.state == ProvisionState.running) step.state = ProvisionState.done;
       } catch (e) {
-        step.state = StepState.failed;
+        step.state = ProvisionState.failed;
         step.detail = e is RouterOsException ? e.message : '$e';
         onChanged();
         return false;
@@ -182,7 +182,7 @@ class RouterProvisioner {
     final rows = await client.command(['/ip/dns/print']);
     final allow = rows.isNotEmpty ? rows.first['allow-remote-requests'] : null;
     if (allow == 'true') {
-      step.state = StepState.skipped;
+      step.state = ProvisionState.skipped;
       step.detail = 'مفعّل أصلاً';
       return;
     }
@@ -195,7 +195,7 @@ class RouterProvisioner {
 
     if (mode == ProvisionMode.adopt) {
       _hotspotAlreadyOnInterface = servers.any((s) => s['interface'] == _lanInterface);
-      step.state = StepState.skipped;
+      step.state = ProvisionState.skipped;
       step.detail = _hotspotAlreadyOnInterface
           ? 'يوجد هوتسبوت يعمل على $_lanInterface — سيتم تبنّيه بدون تغيير'
           : 'لا يوجد هوتسبوت على $_lanInterface — سيُنشأ جديد';
@@ -248,13 +248,13 @@ class RouterProvisioner {
 
   Future<void> _createHotspotProfile(ProvisionStep step) async {
     if (_hotspotAlreadyOnInterface) {
-      step.state = StepState.skipped;
+      step.state = ProvisionState.skipped;
       step.detail = 'نستخدم ملف الهوتسبوت الموجود';
       return;
     }
     final existing = await client.command(['/ip/hotspot/profile/print', '?name=${ProvisionNames.hotspotProfile}']);
     if (existing.isNotEmpty) {
-      step.state = StepState.skipped;
+      step.state = ProvisionState.skipped;
       step.detail = 'موجود أصلاً';
       return;
     }
@@ -269,13 +269,13 @@ class RouterProvisioner {
 
   Future<void> _createHotspotServer(ProvisionStep step) async {
     if (_hotspotAlreadyOnInterface) {
-      step.state = StepState.skipped;
+      step.state = ProvisionState.skipped;
       step.detail = 'سيرفر الهوتسبوت موجود على $_lanInterface';
       return;
     }
     final existing = await client.command(['/ip/hotspot/print', '?name=${ProvisionNames.hotspotServer}']);
     if (existing.isNotEmpty) {
-      step.state = StepState.skipped;
+      step.state = ProvisionState.skipped;
       step.detail = 'موجود أصلاً';
       return;
     }
@@ -295,14 +295,14 @@ class RouterProvisioner {
   Future<void> _bypassAdminDevice(ProvisionStep step) async {
     final local = client.localAddress;
     if (local == null || local.isEmpty || !_sameSubnet24(local, _routerIp)) {
-      step.state = StepState.skipped;
+      step.state = ProvisionState.skipped;
       step.detail = 'عنوان جهازك ($local) ليس على نفس الشبكة الداخلية';
       return;
     }
     try {
       final existing = await client.command(['/ip/hotspot/ip-binding/print', '?address=$local']);
       if (existing.isNotEmpty) {
-        step.state = StepState.skipped;
+        step.state = ProvisionState.skipped;
         step.detail = '$local مستثنى أصلاً';
         return;
       }
@@ -314,14 +314,14 @@ class RouterProvisioner {
       ]);
       step.detail = 'تم استثناء $local';
     } catch (e) {
-      step.state = StepState.skipped;
+      step.state = ProvisionState.skipped;
       step.detail = 'تعذّر الاستثناء (${e is RouterOsException ? e.message : e}) — ادخل صفحة الهوتسبوت يدوياً لو انقطع الإنترنت عن جهازك';
     }
   }
 
   Future<void> _createPackageProfiles(ProvisionStep step) async {
     if (packages.isEmpty) {
-      step.state = StepState.skipped;
+      step.state = ProvisionState.skipped;
       step.detail = 'لا توجد باقات في حسابك بعد';
       return;
     }

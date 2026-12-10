@@ -526,20 +526,20 @@ class _RouterSetupWizardPageState extends State<RouterSetupWizardPage> {
     Widget leading = const SizedBox(width: 20, height: 20);
     Color titleColor = Colors.white;
     switch (s.state) {
-      case StepState.pending:
+      case ProvisionState.pending:
         leading = const Icon(Icons.radio_button_unchecked, color: Colors.grey, size: 22);
         titleColor = Colors.grey;
         break;
-      case StepState.running:
+      case ProvisionState.running:
         leading = const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2));
         break;
-      case StepState.done:
+      case ProvisionState.done:
         leading = const Icon(Icons.check_circle, color: Color(0xFF22C55E), size: 22);
         break;
-      case StepState.skipped:
+      case ProvisionState.skipped:
         leading = const Icon(Icons.remove_circle_outline, color: Colors.grey, size: 22);
         break;
-      case StepState.failed:
+      case ProvisionState.failed:
         leading = const Icon(Icons.error, color: Color(0xFFEF4444), size: 22);
         break;
     }
@@ -550,7 +550,7 @@ class _RouterSetupWizardPageState extends State<RouterSetupWizardPage> {
       decoration: BoxDecoration(
         color: const Color(0xFF1F2937),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: s.state == StepState.failed ? const Color(0xFFEF4444) : Colors.white12),
+        border: Border.all(color: s.state == ProvisionState.failed ? const Color(0xFFEF4444) : Colors.white12),
       ),
       child: Row(
         textDirection: TextDirection.rtl,
@@ -569,7 +569,7 @@ class _RouterSetupWizardPageState extends State<RouterSetupWizardPage> {
                     child: Text(
                       s.detail!,
                       style: TextStyle(
-                        color: s.state == StepState.failed ? const Color(0xFFEF4444) : Colors.grey,
+                        color: s.state == ProvisionState.failed ? const Color(0xFFEF4444) : Colors.grey,
                         fontSize: 12,
                         height: 1.4,
                       ),
