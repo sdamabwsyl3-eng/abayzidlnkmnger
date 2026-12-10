@@ -1,0 +1,34 @@
+name: Supabase keep-alive
+
+# مشاريع Supabase المجانية بتتوقف لو ما اتستخدمت حوالي 7 أيام.
+# هذه المهمة تنادي قاعدة البيانات كل يومين عشان يفضل المشروع شغّال.
+# ملاحظة: GitHub بيوقف المهام المجدولة لو المستودع ما فيه أي نشاط 60 يوم؛
+# في الحالة دي شغّلها يدوياً من تبويب Actions ← Run workflow.
+on:
+  schedule:
+    - cron: '17 6 */2 * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      # نفس القيم الموجودة في lib/config/supabase_config.dart (المفتاح publishable وآمن للنشر مع RLS).
+      SUPABASE_URL: https://jdtbabulkyglvempofcc.supabase.co
+      SUPABASE_KEY: sb_publishable_Jr3FLmBUtzhhUt-N6oQFyQ_1O6SU8Eu
+    steps:
+      - name: Ping database
+        run: |
+          # استعلام خفيف على جدول موجود؛ RLS يرجّع قائمة فاضية للزائر وهذا كافٍ لحساب النشاط.
+          code=$(curl -sS -m 30 -o /tmp/resp.json -w '%{http_code}' \
+            -H "apikey: $SUPABASE_KEY" \
+            "$SUPABASE_URL/rest/v1/profiles?select=id&limit=1")
+          echo "HTTP $code"
+          cat /tmp/resp.json; echo
+          if [ "$code" -lt 200 ] || [ "$code" -ge 300 ]; then
+            echo "::error::Supabase ping failed (HTTP $code) - المشروع غالباً متوقف، افتح لوحة Supabase واضغط Restore project"
+            exit 1
+          fi
