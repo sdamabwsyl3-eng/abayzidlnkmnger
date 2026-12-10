@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/package_model.dart';
 import '../services/router_os_service.dart';
 import '../services/router_provisioner.dart';
@@ -12,7 +13,9 @@ import '../widgets/common_header.dart';
 /// بيانات دخول الراوتر تُحفظ محلياً على الجهاز فقط (SharedPreferences) ولا
 /// تُرسَل إلى Supabase إطلاقاً؛ يُسجَّل في Supabase وصف الجهاز فقط (الاسم/الموديل).
 class RouterSetupWizardPage extends StatefulWidget {
-  const RouterSetupWizardPage({super.key});
+  /// عنوان مبدئي اختياري (مثلاً اللي كتبته في شاشة الدخول).
+  final String? initialAddress;
+  const RouterSetupWizardPage({super.key, this.initialAddress});
 
   @override
   State<RouterSetupWizardPage> createState() => _RouterSetupWizardPageState();
@@ -49,6 +52,15 @@ class _RouterSetupWizardPageState extends State<RouterSetupWizardPage> {
   String? _packagesWarning;
   bool _deviceSaved = false;
   String? _deviceSaveError;
+
+  bool get _signedIn => Supabase.instance.client.auth.currentUser != null;
+
+  @override
+  void initState() {
+    super.initState();
+    final initial = widget.initialAddress;
+    if (initial != null && initial.isNotEmpty) _addressController.text = initial;
+  }
 
   @override
   void dispose() {
@@ -115,10 +127,14 @@ class _RouterSetupWizardPageState extends State<RouterSetupWizardPage> {
     });
 
     List<PackageModel> packages = [];
-    try {
-      packages = await SupabaseDataService.fetchPackages();
-    } catch (_) {
-      _packagesWarning = 'تعذّر جلب باقاتك من الحساب — سيتم التجهيز بدون إنشاء باقات الكروت على الراوتر.';
+    if (!_signedIn) {
+      _packagesWarning = 'أنت بدون حساب — سيتم التجهيز بدون باقات الكروت. بعد تسجيل الدخول تُنشأ الباقات تلقائياً عند نقل الكروت للراوتر.';
+    } else {
+      try {
+        packages = await SupabaseDataService.fetchPackages();
+      } catch (_) {
+        _packagesWarning = 'تعذّر جلب باقاتك من الحساب (تأكد من الإنترنت) — سيتم التجهيز بدون إنشاء باقات الكروت على الراوتر.';
+      }
     }
 
     final client = _newClient();
@@ -165,6 +181,10 @@ class _RouterSetupWizardPageState extends State<RouterSetupWizardPage> {
     } catch (_) {}
 
     // تسجيل وصف الجهاز في الحساب (بدون أي بيانات دخول).
+    if (!_signedIn) {
+      _deviceSaveError = 'ما في حساب مسجّل دخول';
+      return;
+    }
     try {
       final typed = _nameController.text.trim();
       await SupabaseDataService.createDevice(

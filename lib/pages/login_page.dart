@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'home_page.dart';
+import 'router_setup_wizard_page.dart';
 import 'signup_page.dart';
 
 class LoginPage extends StatefulWidget {
@@ -276,6 +277,27 @@ class _LoginPageState extends State<LoginPage> {
                               'ما عندك حساب؟ أنشئ حساب جديد',
                               style: TextStyle(color: Color(0xFF1E88E5), fontSize: 13),
                             ),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        SizedBox(
+                          width: double.infinity,
+                          child: OutlinedButton.icon(
+                            onPressed: _isLoading
+                                ? null
+                                : () => Navigator.of(context).push(
+                                      MaterialPageRoute(
+                                        builder: (_) => RouterSetupWizardPage(initialAddress: _ipController.text.trim()),
+                                      ),
+                                    ),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: Colors.white,
+                              side: const BorderSide(color: Colors.white24),
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                            ),
+                            icon: const Icon(Icons.rocket_launch_outlined, size: 18),
+                            label: const Text('تجهيز الراوتر بدون حساب (بدون إنترنت)', style: TextStyle(fontSize: 13)),
                           ),
                         ),
                       ],

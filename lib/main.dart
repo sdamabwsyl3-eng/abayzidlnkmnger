@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'config/supabase_config.dart';
+import 'pages/home_page.dart';
 import 'pages/login_page.dart';
 
 Future<void> main() async {
@@ -31,7 +32,8 @@ class MyApp extends StatelessWidget {
         fontFamily: 'IBMPlexSansArabic', // ✅ تم التعديل
         scaffoldBackgroundColor: const Color(0xFF0F2B48),
       ),
-      home: const LoginPage(),
+      // لو في جلسة محفوظة من قبل نفتح الرئيسية مباشرة (بدون إنترنت أو إعادة تسجيل).
+      home: Supabase.instance.client.auth.currentSession != null ? const HomePage() : const LoginPage(),
       debugShowCheckedModeBanner: false,
     );
   }
