@@ -1,15 +1,16 @@
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../models/package_model.dart';
 import '../services/router_os_service.dart';
+import '../services/router_provisioner.dart';
 import '../services/supabase_data_service.dart';
 import '../widgets/common_header.dart';
 
-/// معالج إعداد راوتر MikroTik جديد — "مسح كامل" (fresh wipe) هو الوضع
-/// الافتراضي والمفضّل حسب قرار المشغّل، وهو خطوة لا رجعة فيها (تمسح إعدادات
-/// الراوتر الحالية وتفصل أي مشتركين متصلين حالياً)، لذلك يتطلب تأكيداً
-/// صريحاً من المستخدم قبل تنفيذه ولا يُنفَّذ تلقائياً.
+/// معالج تجهيز راوتر MikroTik تلقائياً: تختار حالة الراوتر، تدخل العنوان
+/// وبيانات الدخول، والتطبيق ينفّذ الإعداد خطوة بخطوة على الراوتر.
 ///
-/// بيانات دخول الراوتر تُستخدم هنا فقط لفتح اتصال RouterOS API واختبار
-/// الوصول، ولا تُرسَل أو تُخزَّن في Supabase على الإطلاق.
+/// بيانات دخول الراوتر تُحفظ محلياً على الجهاز فقط (SharedPreferences) ولا
+/// تُرسَل إلى Supabase إطلاقاً؛ يُسجَّل في Supabase وصف الجهاز فقط (الاسم/الموديل).
 class RouterSetupWizardPage extends StatefulWidget {
   const RouterSetupWizardPage({super.key});
 
@@ -20,10 +21,14 @@ class RouterSetupWizardPage extends StatefulWidget {
 enum _SetupMode { freshWipe, adoptExisting }
 
 class _RouterSetupWizardPageState extends State<RouterSetupWizardPage> {
-  int _step = 0;
-  _SetupMode _mode = _SetupMode.freshWipe;
+  static const _kAddress = 'mikrotik_address';
+  static const _kUsername = 'mikrotik_username';
+  static const _kPassword = 'mikrotik_password';
 
-  final _addressController = TextEditingController();
+  int _step = 0;
+  _SetupMode? _mode; // لا يوجد اختيار افتراضي: المستخدم يقرر بنفسه.
+
+  final _addressController = TextEditingController(text: '192.168.88.1');
   final _usernameController = TextEditingController(text: 'admin');
   final _passwordController = TextEditingController();
   final _nameController = TextEditingController();
@@ -34,7 +39,16 @@ class _RouterSetupWizardPageState extends State<RouterSetupWizardPage> {
   Map<String, String>? _identity;
 
   bool _wipeAcknowledged = false;
-  bool _saving = false;
+
+  // مرحلة التنفيذ
+  RouterProvisioner? _provisioner;
+  bool _running = false;
+  bool _finished = false;
+  bool _success = false;
+  String? _runError;
+  String? _packagesWarning;
+  bool _deviceSaved = false;
+  String? _deviceSaveError;
 
   @override
   void dispose() {
@@ -45,11 +59,14 @@ class _RouterSetupWizardPageState extends State<RouterSetupWizardPage> {
     super.dispose();
   }
 
+  RouterOsService _newClient() => RouterOsService(
+        host: _addressController.text.trim(),
+        username: _usernameController.text.trim(),
+        password: _passwordController.text,
+      );
+
   Future<void> _testConnection() async {
     final address = _addressController.text.trim();
-    if (address.isEmpty || _passwordController.text.isEmpty && _usernameController.text.trim() != 'admin') {
-      // كلمة مرور فارغة مقبولة (إعداد افتراضي من المصنع)، لكن العنوان لازم يكون موجود
-    }
     if (address.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('أدخل عنوان IP الخاص بالراوتر')),
@@ -63,11 +80,7 @@ class _RouterSetupWizardPageState extends State<RouterSetupWizardPage> {
       _connected = false;
     });
 
-    final client = RouterOsService(
-      host: address,
-      username: _usernameController.text.trim(),
-      password: _passwordController.text,
-    );
+    final client = _newClient();
     try {
       await client.connect();
       final id = await client.identity();
@@ -88,25 +101,80 @@ class _RouterSetupWizardPageState extends State<RouterSetupWizardPage> {
     }
   }
 
-  Future<void> _finishSetup() async {
-    setState(() => _saving = true);
+  /// يشغّل التجهيز التلقائي. آمن للتكرار: عند الفشل يمكن الضغط "إعادة المحاولة".
+  Future<void> _startProvision() async {
+    setState(() {
+      _running = true;
+      _finished = false;
+      _success = false;
+      _runError = null;
+      _packagesWarning = null;
+      _deviceSaved = false;
+      _deviceSaveError = null;
+      _provisioner = null;
+    });
+
+    List<PackageModel> packages = [];
     try {
+      packages = await SupabaseDataService.fetchPackages();
+    } catch (_) {
+      _packagesWarning = 'تعذّر جلب باقاتك من الحساب — سيتم التجهيز بدون إنشاء باقات الكروت على الراوتر.';
+    }
+
+    final client = _newClient();
+    final provisioner = RouterProvisioner(
+      client: client,
+      mode: _mode == _SetupMode.freshWipe ? ProvisionMode.fresh : ProvisionMode.adopt,
+      packages: packages,
+      host: _addressController.text.trim(),
+      onChanged: () {
+        if (mounted) setState(() {});
+      },
+    );
+    if (mounted) setState(() => _provisioner = provisioner);
+
+    var ok = false;
+    try {
+      await client.connect();
+      ok = await provisioner.run();
+    } catch (e) {
+      _runError = e is RouterOsException ? e.message : 'تعذّر الاتصال: $e';
+    } finally {
+      await client.close();
+    }
+
+    if (ok) {
+      await _persistAfterSuccess(provisioner);
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _running = false;
+      _finished = true;
+      _success = ok;
+    });
+  }
+
+  Future<void> _persistAfterSuccess(RouterProvisioner provisioner) async {
+    // بيانات الدخول محلياً فقط، لتظهر جاهزة في شاشة الإعدادات.
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_kAddress, _addressController.text.trim());
+      await prefs.setString(_kUsername, _usernameController.text.trim());
+      await prefs.setString(_kPassword, _passwordController.text);
+    } catch (_) {}
+
+    // تسجيل وصف الجهاز في الحساب (بدون أي بيانات دخول).
+    try {
+      final typed = _nameController.text.trim();
       await SupabaseDataService.createDevice(
-        name: _nameController.text.trim().isEmpty ? 'راوتر ${_addressController.text.trim()}' : _nameController.text.trim(),
+        name: typed.isNotEmpty ? typed : 'راوتر ${_addressController.text.trim()}',
+        model: provisioner.boardName.isEmpty ? null : provisioner.boardName,
         setupMode: _mode == _SetupMode.freshWipe ? 'fresh_wipe' : 'adopt_existing',
       );
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('تم تسجيل الجهاز. الربط الفعلي للمراقبة الحيّة قيد التنفيذ.')),
-      );
-      Navigator.of(context).pop(true);
+      _deviceSaved = true;
     } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('تعذّر حفظ الجهاز: $e')),
-      );
-    } finally {
-      if (mounted) setState(() => _saving = false);
+      _deviceSaveError = '$e';
     }
   }
 
@@ -119,7 +187,7 @@ class _RouterSetupWizardPageState extends State<RouterSetupWizardPage> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             const SizedBox(height: 8),
-            const CommonHeader(connectionName: 'تجهيز راوتر جديد', isOnline: true),
+            const CommonHeader(connectionName: 'تجهيز راوتر', isOnline: true),
             _StepIndicator(step: _step),
             Expanded(
               child: SingleChildScrollView(
@@ -140,37 +208,39 @@ class _RouterSetupWizardPageState extends State<RouterSetupWizardPage> {
       case 1:
         return _stepConnect();
       case 2:
-        return _stepConfirmWipe();
+        return _stepConfirm();
       default:
-        return _stepDone();
+        return _stepRun();
     }
   }
+
+  // ------------------------------------------------------------ 1) الوضع
 
   Widget _stepMode() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
-        const Text('اختر طريقة الإعداد', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+        const Text('الراوتر بتاعك في أي حالة؟', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
         const SizedBox(height: 6),
         const Text(
-          'الوضع الموصى به هو "برمجة جديدة (مسح كامل)" — يضمن إعداداً نظيفاً '
-          'بدون أي تعارض مع ضبط سابق للراوتر.',
+          'اختار الوضع المناسب. في الحالتين بنأخذ نسخة احتياطية جوّه الراوتر قبل أي تغيير.',
           style: TextStyle(color: Colors.grey, fontSize: 13, height: 1.5),
           textAlign: TextAlign.right,
         ),
         const SizedBox(height: 20),
         _modeTile(
-          mode: _SetupMode.freshWipe,
-          title: 'برمجة جديدة (مسح كامل) — موصى به',
-          subtitle: 'يمسح إعدادات الراوتر الحالية بالكامل ويبدأ من جديد. يفصل أي مشتركين متصلين حالياً.',
-          icon: Icons.restart_alt,
+          mode: _SetupMode.adoptExisting,
+          title: 'شغّال وعنده برمجة — اربطه بدون مسح',
+          subtitle: 'بيحتفظ بكل إعداداتك وكروتك القديمة، وبيضيف بس الناقص عشان التطبيق يشتغل معاه.',
+          icon: Icons.layers_outlined,
         ),
         const SizedBox(height: 10),
         _modeTile(
-          mode: _SetupMode.adoptExisting,
-          title: 'تبنّي الإعداد الحالي (بدون مسح)',
-          subtitle: 'يحتفظ بإعدادات الراوتر كما هي ويضيف ربط التطبيق فوقها فقط.',
-          icon: Icons.integration_instructions_outlined,
+          mode: _SetupMode.freshWipe,
+          title: 'برمجة جديدة',
+          subtitle: 'لجهاز جديد أو جهاز عايز تبدأ فيه من الصفر. بيمسح الهوتسبوت والكروت القديمة ويبنيها من جديد.',
+          icon: Icons.auto_fix_high_outlined,
+          warning: 'انتبه: إعدادات الهوتسبوت والكروت الموجودة في الجهاز حتتمسح.',
         ),
         const SizedBox(height: 10),
         TextField(
@@ -186,15 +256,24 @@ class _RouterSetupWizardPageState extends State<RouterSetupWizardPage> {
           ),
         ),
         const SizedBox(height: 24),
-        _nextButton(onPressed: () => setState(() => _step = 1)),
+        _nextButton(onPressed: _mode == null ? null : () => setState(() => _step = 1)),
       ],
     );
   }
 
-  Widget _modeTile({required _SetupMode mode, required String title, required String subtitle, required IconData icon}) {
+  Widget _modeTile({
+    required _SetupMode mode,
+    required String title,
+    required String subtitle,
+    required IconData icon,
+    String? warning,
+  }) {
     final selected = _mode == mode;
     return InkWell(
-      onTap: () => setState(() => _mode = mode),
+      onTap: () => setState(() {
+        _mode = mode;
+        _wipeAcknowledged = false;
+      }),
       borderRadius: BorderRadius.circular(14),
       child: Container(
         width: double.infinity,
@@ -204,32 +283,49 @@ class _RouterSetupWizardPageState extends State<RouterSetupWizardPage> {
           borderRadius: BorderRadius.circular(14),
           border: Border.all(color: selected ? const Color(0xFF1E88E5) : Colors.white12, width: selected ? 2 : 1),
         ),
-        child: Row(
-          textDirection: TextDirection.rtl,
+        child: Column(
           children: [
-            Icon(icon, color: selected ? const Color(0xFF1E88E5) : Colors.grey),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text(title, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 4),
-                  Text(subtitle, style: const TextStyle(color: Colors.grey, fontSize: 12), textAlign: TextAlign.right),
-                ],
+            Row(
+              textDirection: TextDirection.rtl,
+              children: [
+                Icon(icon, color: selected ? const Color(0xFF1E88E5) : Colors.grey),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text(title, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold), textAlign: TextAlign.right),
+                      const SizedBox(height: 4),
+                      Text(subtitle, style: const TextStyle(color: Colors.grey, fontSize: 12, height: 1.4), textAlign: TextAlign.right),
+                    ],
+                  ),
+                ),
+                Radio<_SetupMode>(
+                  value: mode,
+                  groupValue: _mode,
+                  onChanged: (m) => setState(() {
+                    _mode = m;
+                    _wipeAcknowledged = false;
+                  }),
+                  activeColor: const Color(0xFF1E88E5),
+                ),
+              ],
+            ),
+            if (warning != null && selected)
+              Container(
+                width: double.infinity,
+                margin: const EdgeInsets.only(top: 10),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(color: const Color(0xFFEF4444).withOpacity(0.15), borderRadius: BorderRadius.circular(10)),
+                child: Text(warning, style: const TextStyle(color: Color(0xFFEF4444), fontSize: 12.5), textAlign: TextAlign.right),
               ),
-            ),
-            Radio<_SetupMode>(
-              value: mode,
-              groupValue: _mode,
-              onChanged: (m) => setState(() => _mode = m ?? _mode),
-              activeColor: const Color(0xFF1E88E5),
-            ),
           ],
         ),
       ),
     );
   }
+
+  // ------------------------------------------------------------ 2) الاتصال
 
   Widget _stepConnect() {
     return Column(
@@ -238,8 +334,9 @@ class _RouterSetupWizardPageState extends State<RouterSetupWizardPage> {
         const Text('بيانات اتصال الراوتر', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
         const SizedBox(height: 6),
         const Text(
-          'هذه بيانات دخول المدير (Admin) على الراوتر نفسه — وليست بيانات كرت '
-          'الهوتسبوت. تبقى محفوظة على جهازك فقط ولا تُرفع لأي خادم.',
+          'دي بيانات دخول المدير (Admin) على الراوتر نفسه، مش بيانات كرت الهوتسبوت. '
+          'بتفضل محفوظة على جهازك بس ولا تُرفع لأي خادم. '
+          'لازم تكون متصل بشبكة الراوتر وخدمة api مفعّلة (IP ← Services).',
           style: TextStyle(color: Colors.grey, fontSize: 12.5, height: 1.5),
           textAlign: TextAlign.right,
         ),
@@ -298,17 +395,19 @@ class _RouterSetupWizardPageState extends State<RouterSetupWizardPage> {
     );
   }
 
-  Widget _stepConfirmWipe() {
-    final isWipe = _mode == _SetupMode.freshWipe;
+  // ------------------------------------------------------------ 3) التأكيد
+
+  Widget _stepConfirm() {
+    final isFresh = _mode == _SetupMode.freshWipe;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
         Text(
-          isWipe ? 'تأكيد المسح الكامل' : 'تأكيد الربط',
+          isFresh ? 'تأكيد البرمجة الجديدة' : 'تأكيد الربط',
           style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
         ),
         const SizedBox(height: 12),
-        if (isWipe)
+        if (isFresh)
           Container(
             width: double.infinity,
             padding: const EdgeInsets.all(14),
@@ -320,8 +419,9 @@ class _RouterSetupWizardPageState extends State<RouterSetupWizardPage> {
                 SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    'هذه الخطوة ستمسح كل إعدادات الراوتر الحالية وتفصل أي مشتركين '
-                    'متصلين الآن. تأكد أنك جاهز قبل المتابعة — هذا الإجراء لا رجعة فيه.',
+                    'حيتمسح من الراوتر: سيرفرات الهوتسبوت، مستخدمو الهوتسبوت (الكروت)، '
+                    'وملفات الباقات. المشتركون المتصلون حالياً حينفصلوا. '
+                    'إعدادات الشبكة والإنترنت (IP / DHCP / WAN / الجدار الناري) ما بتتغيّر.',
                     style: TextStyle(color: Color(0xFFEF4444), fontSize: 13, height: 1.5),
                     textAlign: TextAlign.right,
                   ),
@@ -331,54 +431,160 @@ class _RouterSetupWizardPageState extends State<RouterSetupWizardPage> {
           )
         else
           const Text(
-            'سيتم ربط التطبيق بإعدادات الراوتر الحالية كما هي بدون أي تغيير عليها.',
+            'ما بيتم حذف أي شيء. بيضيف التطبيق بس الناقص (الهوتسبوت وباقات الكروت) ويتخطى الموجود.',
             style: TextStyle(color: Colors.grey, fontSize: 13, height: 1.5),
             textAlign: TextAlign.right,
           ),
+        const SizedBox(height: 14),
+        const Text(
+          'قبل أي تعديل بياخد التطبيق نسخة احتياطية داخل الراوتر (Files)، وبيستثني جهازك الحالي '
+          'من صفحة دخول الهوتسبوت عشان ما ينقطع عنك الإنترنت.',
+          style: TextStyle(color: Colors.grey, fontSize: 12.5, height: 1.5),
+          textAlign: TextAlign.right,
+        ),
         const SizedBox(height: 16),
-        if (isWipe)
+        if (isFresh)
           CheckboxListTile(
             value: _wipeAcknowledged,
             onChanged: (v) => setState(() => _wipeAcknowledged = v ?? false),
             controlAffinity: ListTileControlAffinity.leading,
             activeColor: const Color(0xFFEF4444),
-            title: const Text('أفهم أن هذا الإجراء سيمسح إعدادات الراوتر ولا يمكن التراجع عنه',
+            title: const Text('فاهم إن الهوتسبوت والكروت القديمة حتتمسح',
                 style: TextStyle(color: Colors.white, fontSize: 13)),
           ),
-        const SizedBox(height: 16),
-        const Text(
-          'ملاحظة: التنفيذ الفعلي لأمر المسح على الراوتر سيتم تفعيله لاحقاً بعد اختبار '
-          'كامل على جهاز حقيقي؛ هذه الخطوة الآن تسجّل الجهاز وتحضّر الربط.',
-          style: TextStyle(color: Colors.grey, fontSize: 12, height: 1.5),
-          textAlign: TextAlign.right,
-        ),
-        const SizedBox(height: 24),
+        const SizedBox(height: 20),
         _nextButton(
-          onPressed: (!isWipe || _wipeAcknowledged) ? () => setState(() => _step = 3) : null,
-          label: 'تأكيد والمتابعة',
+          onPressed: (!isFresh || _wipeAcknowledged)
+              ? () {
+                  setState(() => _step = 3);
+                  _startProvision();
+                }
+              : null,
+          label: 'ابدأ التجهيز',
         ),
       ],
     );
   }
 
-  Widget _stepDone() {
+  // ------------------------------------------------------------ 4) التنفيذ
+
+  Widget _stepRun() {
+    final steps = _provisioner?.steps ?? const <ProvisionStep>[];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
-        const Icon(Icons.check_circle, color: Color(0xFF22C55E), size: 48),
-        const SizedBox(height: 12),
-        const Text('جاهز لحفظ الجهاز', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 8),
+        Text(
+          _finished ? (_success ? 'اكتمل التجهيز' : 'توقف التجهيز') : 'جاري التجهيز...',
+          style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 6),
         const Text(
-          'سيُسجَّل الجهاز في حسابك، ويمكنك متابعته من شاشة إدارة MikroTik.',
-          style: TextStyle(color: Colors.grey, fontSize: 13),
+          'لا تغلق التطبيق ولا تفصل الراوتر حتى تنتهي الخطوات.',
+          style: TextStyle(color: Colors.grey, fontSize: 12.5),
           textAlign: TextAlign.right,
         ),
+        const SizedBox(height: 16),
+        if (_packagesWarning != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text(_packagesWarning!, style: const TextStyle(color: Colors.amber, fontSize: 12.5), textAlign: TextAlign.right),
+          ),
+        for (final s in steps) _stepRow(s),
+        if (_runError != null)
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.only(top: 12),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(color: const Color(0xFFEF4444).withOpacity(0.15), borderRadius: BorderRadius.circular(10)),
+            child: Text(_runError!, style: const TextStyle(color: Color(0xFFEF4444)), textAlign: TextAlign.right),
+          ),
+        if (_finished && _success) ...[
+          const SizedBox(height: 16),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(color: const Color(0xFF22C55E).withOpacity(0.15), borderRadius: BorderRadius.circular(10)),
+            child: Text(
+              'الراوتر جاهز ومربوط بالتطبيق.'
+              '${_deviceSaved ? ' تم تسجيل الجهاز في حسابك.' : ''}'
+              '${_deviceSaveError != null ? ' (تعذّر تسجيل الجهاز في الحساب: $_deviceSaveError)' : ''}',
+              style: const TextStyle(color: Color(0xFF22C55E), height: 1.5),
+              textAlign: TextAlign.right,
+            ),
+          ),
+        ],
         const SizedBox(height: 24),
-        _nextButton(onPressed: _saving ? null : _finishSetup, label: 'حفظ الجهاز', loading: _saving),
+        if (_finished && _success)
+          _nextButton(onPressed: () => Navigator.of(context).pop(true), label: 'إنهاء')
+        else if (_finished)
+          _nextButton(onPressed: _running ? null : _startProvision, label: 'إعادة المحاولة'),
       ],
     );
   }
+
+  Widget _stepRow(ProvisionStep s) {
+    Widget leading = const SizedBox(width: 20, height: 20);
+    Color titleColor = Colors.white;
+    switch (s.state) {
+      case StepState.pending:
+        leading = const Icon(Icons.radio_button_unchecked, color: Colors.grey, size: 22);
+        titleColor = Colors.grey;
+        break;
+      case StepState.running:
+        leading = const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2));
+        break;
+      case StepState.done:
+        leading = const Icon(Icons.check_circle, color: Color(0xFF22C55E), size: 22);
+        break;
+      case StepState.skipped:
+        leading = const Icon(Icons.remove_circle_outline, color: Colors.grey, size: 22);
+        break;
+      case StepState.failed:
+        leading = const Icon(Icons.error, color: Color(0xFFEF4444), size: 22);
+        break;
+    }
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1F2937),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: s.state == StepState.failed ? const Color(0xFFEF4444) : Colors.white12),
+      ),
+      child: Row(
+        textDirection: TextDirection.rtl,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          leading,
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(s.title, style: TextStyle(color: titleColor, fontWeight: FontWeight.w600, fontSize: 14), textAlign: TextAlign.right),
+                if (s.detail != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      s.detail!,
+                      style: TextStyle(
+                        color: s.state == StepState.failed ? const Color(0xFFEF4444) : Colors.grey,
+                        fontSize: 12,
+                        height: 1.4,
+                      ),
+                      textAlign: TextAlign.right,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ------------------------------------------------------------ عناصر مشتركة
 
   Widget _field(TextEditingController c, String label, {String? hint, bool obscure = false}) {
     return TextField(
@@ -398,7 +604,7 @@ class _RouterSetupWizardPageState extends State<RouterSetupWizardPage> {
     );
   }
 
-  Widget _nextButton({required VoidCallback? onPressed, String label = 'متابعة', bool loading = false}) {
+  Widget _nextButton({required VoidCallback? onPressed, String label = 'التالي'}) {
     return SizedBox(
       width: double.infinity,
       child: ElevatedButton(
@@ -407,13 +613,7 @@ class _RouterSetupWizardPageState extends State<RouterSetupWizardPage> {
           backgroundColor: const Color(0xFF1E88E5),
           padding: const EdgeInsets.symmetric(vertical: 16),
         ),
-        child: loading
-            ? const SizedBox(
-                width: 18,
-                height: 18,
-                child: CircularProgressIndicator(strokeWidth: 2, valueColor: AlwaysStoppedAnimation<Color>(Colors.white)),
-              )
-            : Text(label),
+        child: Text(label),
       ),
     );
   }
@@ -425,7 +625,7 @@ class _StepIndicator extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const labels = ['الوضع', 'الاتصال', 'التأكيد', 'الإنهاء'];
+    const labels = ['الوضع', 'الاتصال', 'التأكيد', 'التنفيذ'];
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
       child: Row(

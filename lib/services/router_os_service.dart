@@ -74,7 +74,7 @@ class RouterOsService {
       final sentence = await _readSentence(deadline);
       if (sentence == null) break;
       sentences.add(sentence);
-      if (sentence.isNotEmpty && sentence.first == '!done') break;
+      if (sentence.isNotEmpty && (sentence.first == '!done' || sentence.first == '!fatal')) break;
     }
     return sentences;
   }
@@ -187,6 +187,32 @@ class RouterOsService {
     }
     if (current != null && current.isNotEmpty) rows.add(current);
     return rows;
+  }
+
+  /// عنوان الجهاز المحلي كما يراه الراوتر (يُستخدم لاستثناء جهاز الإدارة من
+  /// تسجيل دخول الهوتسبوت حتى لا ينقطع التطبيق عن الإنترنت بعد التجهيز).
+  String? get localAddress => _socket?.address.address;
+
+  /// ينفّذ أي أمر RouterOS API ويعيد الصفوف المستلمة. يرمي RouterOsException
+  /// برسالة الراوتر نفسها لو رجع !trap (كان يُتجاهل قبل ذلك بصمت).
+  Future<List<Map<String, String>>> command(List<String> words) async {
+    final reply = await _talk(words);
+    final trap = _trapMessage(reply);
+    if (trap != null) throw RouterOsException(trap);
+    return _parseReplyRows(reply);
+  }
+
+  String? _trapMessage(List<List<String>> sentences) {
+    for (final sentence in sentences) {
+      if (sentence.isEmpty) continue;
+      final tag = sentence.first;
+      if (tag != '!trap' && tag != '!fatal') continue;
+      for (final word in sentence) {
+        if (word.startsWith('=message=')) return word.substring('=message='.length);
+      }
+      return 'رفض الراوتر الأمر بدون توضيح';
+    }
+    return null;
   }
 
   /// قائمة المستخدمين المتصلين فعلياً بالهوتسبوت الآن (شاشة المراقبة الحقيقية).
