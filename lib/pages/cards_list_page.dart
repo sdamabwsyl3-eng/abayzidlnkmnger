@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import '../models/card_model.dart';
+import '../services/router_card_sync.dart';
+import '../services/router_os_service.dart';
 import '../services/supabase_data_service.dart';
 import '../widgets/common_header.dart';
 import 'card_detail_page.dart';
@@ -14,6 +16,7 @@ class CardsListPage extends StatefulWidget {
 class _CardsListPageState extends State<CardsListPage> {
   late Future<List<CardModel>> _cardsFuture;
   String _filter = 'الكل';
+  bool _syncing = false;
 
   static const _filters = ['الكل', 'متاح', 'مباع', 'مستخدم'];
 
@@ -50,6 +53,29 @@ class _CardsListPageState extends State<CardsListPage> {
     return _statusLabel(c.status) == _filter;
   }
 
+  Future<void> _syncToRouter() async {
+    if (!await RouterCardSync.hasSavedConnection()) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('اربط الراوتر أولاً من "تجهيز راوتر" في الرئيسية')),
+      );
+      return;
+    }
+    setState(() => _syncing = true);
+    try {
+      final result = await RouterCardSync.syncAll();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(result.summary)));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('تعذّر النقل: ${e is RouterOsException ? e.message : e}')),
+      );
+    } finally {
+      if (mounted) setState(() => _syncing = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -59,6 +85,24 @@ class _CardsListPageState extends State<CardsListPage> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             const CommonHeader(connectionName: 'قائمة الكروت', isOnline: true),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+              child: SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: _syncing ? null : _syncToRouter,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFF22D3EE),
+                    side: const BorderSide(color: Color(0xFF22D3EE)),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                  ),
+                  icon: _syncing
+                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.sync),
+                  label: Text(_syncing ? 'جاري النقل للراوتر...' : 'نقل الكروت للراوتر'),
+                ),
+              ),
+            ),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: SizedBox(

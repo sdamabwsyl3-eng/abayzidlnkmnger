@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import '../models/card_template_model.dart';
 import '../models/package_model.dart';
+import '../services/router_card_sync.dart';
+import '../services/router_os_service.dart';
 import '../services/supabase_data_service.dart';
 import '../widgets/common_header.dart';
 import '../widgets/card_widget.dart';
@@ -74,9 +76,23 @@ class _CardsPageState extends State<CardsPage> with SingleTickerProviderStateMix
         codeLength: _codeLength,
         templateId: _selectedTemplate?.id,
       );
+      var syncNote = '';
+      if (await RouterCardSync.hasSavedConnection()) {
+        try {
+          final packages = await _packagesFuture;
+          final result = await RouterCardSync.sync(cards, packages);
+          syncNote = result.failed == 0
+              ? ' واتنقلت للراوتر'
+              : ' لكن ${result.failed} كرت ما اتنقل للراوتر (${result.firstError ?? 'خطأ'}) — انقلها من قائمة الكروت';
+        } catch (e) {
+          syncNote = ' لكن تعذّر نقلها للراوتر: ${e is RouterOsException ? e.message : e} — انقلها من قائمة الكروت';
+        }
+      } else {
+        syncNote = ' (ما اتنقلت للراوتر لأنك ما ربطت راوتر بعد)';
+      }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('تم إنشاء ${cards.length} كرت لفئة "${selected.name}" بنجاح')),
+        SnackBar(content: Text('تم إنشاء ${cards.length} كرت لفئة "${selected.name}"$syncNote')),
       );
       _refreshCounts();
       _tabController.animateTo(0);
